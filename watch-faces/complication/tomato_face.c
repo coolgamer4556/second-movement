@@ -71,7 +71,7 @@ static void tomato_enter_pomodoro_ready(tomato_state_t *state) {
     state->mode = TOMATO_READY;
     state->kind = TOMATO_FOCUS;
     state->remaining_seconds = FOCUS_SECONDS;
-    state->done_count = 0;
+    state->focus_session = 1;
     movement_cancel_background_task_for_face(state->watch_face_index);
     if (state->is_active) {
         watch_clear_indicator(WATCH_INDICATOR_BELL);
@@ -81,7 +81,7 @@ static void tomato_enter_pomodoro_ready(tomato_state_t *state) {
 static void tomato_full_reset(tomato_state_t *state) {
     tomato_clear_double_presses(state);
     state->mode = TOMATO_READY;
-    state->done_count = 0;
+    state->focus_session = 1;
 
     if (state->morning_completed_day != tomato_get_local_day_key()) {
         state->kind = TOMATO_MORNING;
@@ -101,7 +101,7 @@ static void tomato_full_reset(tomato_state_t *state) {
 static void tomato_check_new_day(tomato_state_t *state) {
     if (state->mode == TOMATO_READY &&
         state->kind == TOMATO_FOCUS &&
-        state->done_count == 0 &&
+        state->focus_session == 1 &&
         state->morning_completed_day != tomato_get_local_day_key()) {
         state->kind = TOMATO_MORNING;
         state->morning_interval = 1;
@@ -118,7 +118,7 @@ static void tomato_advance_interval(tomato_state_t *state) {
                 state->morning_interval++;
                 state->remaining_seconds = MORNING_SECONDS;
             } else {
-                // Morning Timer (4 x 15m) complete for today -> static Pomodoro Focus 1
+                // Morning Timer (4 x 15m) complete for today -> static WRK FC 25:00  1
                 state->morning_completed_day = tomato_get_local_day_key();
                 movement_play_alarm();
                 tomato_enter_pomodoro_ready(state);
@@ -127,8 +127,7 @@ static void tomato_advance_interval(tomato_state_t *state) {
             break;
 
         case TOMATO_FOCUS:
-            state->done_count++;
-            if (state->done_count >= TOTAL_SESSIONS) {
+            if (state->focus_session >= TOTAL_SESSIONS) {
                 // Target met: 5 focus sessions (2h 05m) complete
                 movement_play_alarm();
                 tomato_full_reset(state);
@@ -139,6 +138,8 @@ static void tomato_advance_interval(tomato_state_t *state) {
             break;
 
         case TOMATO_REST:
+            // Count up when returning to the 25-minute focus timer
+            state->focus_session++;
             state->kind = TOMATO_FOCUS;
             state->remaining_seconds = FOCUS_SECONDS;
             break;
@@ -172,8 +173,7 @@ static void tomato_skip(tomato_state_t *state) {
                 break;
 
             case TOMATO_FOCUS:
-                state->done_count++;
-                if (state->done_count >= TOTAL_SESSIONS) {
+                if (state->focus_session >= TOTAL_SESSIONS) {
                     tomato_full_reset(state);
                     return;
                 }
@@ -182,6 +182,7 @@ static void tomato_skip(tomato_state_t *state) {
                 break;
 
             case TOMATO_REST:
+                state->focus_session++;
                 state->kind = TOMATO_FOCUS;
                 state->remaining_seconds = FOCUS_SECONDS;
                 break;
@@ -217,18 +218,18 @@ static void tomato_draw(tomato_state_t *state) {
             watch_display_text_with_fallback(WATCH_POSITION_TOP, "MRN   ", "MR");
             break;
         case TOMATO_FOCUS:
-            watch_display_text_with_fallback(WATCH_POSITION_TOP, "TOM FC", "FC");
+            watch_display_text_with_fallback(WATCH_POSITION_TOP, "WRK FC", "FC");
             break;
         case TOMATO_REST:
-            watch_display_text_with_fallback(WATCH_POSITION_TOP, "TOM RS", "RS");
+            watch_display_text_with_fallback(WATCH_POSITION_TOP, "WRK RS", "RS");
             break;
     }
 
     uint8_t display_count = (state->kind == TOMATO_MORNING)
                             ? state->morning_interval
-                            : state->done_count;
+                            : state->focus_session;
 
-    // Format: MM:SS CC (e.g., "1500 1" for MRN, "2500 0" for TOM)
+    // Format: MM:SS CC (e.g., "1500 1" for MRN, "2500 1" for WRK)
     sprintf(buf, "%2d%02d%2d", min, sec, display_count);
     watch_display_text(WATCH_POSITION_BOTTOM, buf);
 }
@@ -352,7 +353,7 @@ bool tomato_face_loop(movement_event_t event, void *context) {
             break;
 
         case EVENT_ALARM_LONG_PRESS:
-            // Long Press ALARM: Full reset (returns to MRN if not done today, or TOM FC 25:00 if MRN done today)
+            // Long Press ALARM: Full reset (returns to MRN if not done today, or WRK FC 25:00  1 if MRN done today)
             tomato_full_reset(state);
             tomato_draw(state);
             break;
