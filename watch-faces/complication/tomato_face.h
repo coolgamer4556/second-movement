@@ -48,7 +48,7 @@ typedef struct {
     tomato_mode_t mode;             // READY, RUN, or PAUSE
     tomato_kind_t kind;             // MORNING, FOCUS, or REST
     uint8_t morning_interval;       // Current Morning Timer interval (1 to 4)
-    uint8_t done_count;             // Completed Pomodoro focus sessions (0 to 5)
+    uint8_t focus_session;          // Current Pomodoro focus session (1 to 5)
     uint8_t light_press_ticks;      // 4 Hz ticks window for LIGHT double-press
     uint8_t alarm_press_ticks;      // 4 Hz ticks window for ALARM double-press
     uint8_t watch_face_index;       // Assigned index in watch_faces[]
