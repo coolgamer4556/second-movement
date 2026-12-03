@@ -28,11 +28,29 @@
 #include "watch.h"
 #include "watch_utility.h"
 
-#define WARMUP_SECONDS     (5  * 60)
+#define MORNING_SECONDS    (15 * 60)
+#define MORNING_SESSIONS   4
 #define FOCUS_SECONDS      (25 * 60)
 #define REST_SECONDS       (7  * 60)
-#define TOTAL_SESSIONS     6
-#define SKIP_CONFIRM_TICKS 3
+#define TOTAL_SESSIONS     5
+
+static uint32_t tomato_get_local_date_key(void) {
+    watch_date_time_t dt = movement_get_local_date_time();
+    return ((uint32_t)dt.unit.year << 9) | ((uint32_t)dt.unit.month << 5) | (uint32_t)dt.unit.day;
+}
+
+static bool tomato_morning_pending_today(const tomato_state_t *state) {
+    return state->morning_done_date != tomato_get_local_date_key();
+}
+
+static void tomato_clear_light_double_press(tomato_state_t *state) {
+    if (state->light_press_ticks > 0) {
+        state->light_press_ticks = 0;
+        if (state->is_active) {
+            movement_request_tick_frequency(1);
+        }
+    }
+}
 
 static void tomato_schedule_target(tomato_state_t *state, uint32_t seconds) {
     state->target_ts = movement_get_utc_timestamp() + seconds;
@@ -44,11 +62,18 @@ static void tomato_schedule_target(tomato_state_t *state, uint32_t seconds) {
 }
 
 static void tomato_full_reset(tomato_state_t *state) {
+    tomato_clear_light_double_press(state);
     state->mode = TOMATO_READY;
-    state->kind = TOMATO_WARMUP;
-    state->remaining_seconds = WARMUP_SECONDS;
     state->done_count = 0;
-    state->skip_arm_ticks = 0;
+
+    if (tomato_morning_pending_today(state)) {
+        state->kind = TOMATO_MORNING;
+        state->remaining_seconds = MORNING_SECONDS;
+    } else {
+        state->kind = TOMATO_FOCUS;
+        state->remaining_seconds = FOCUS_SECONDS;
+    }
+
     movement_cancel_background_task_for_face(state->watch_face_index);
     if (state->is_active) {
         watch_clear_indicator(WATCH_INDICATOR_BELL);
@@ -56,24 +81,30 @@ static void tomato_full_reset(tomato_state_t *state) {
 }
 
 static void tomato_advance_interval(tomato_state_t *state) {
-    state->skip_arm_ticks = 0;
+    tomato_clear_light_double_press(state);
 
     switch (state->kind) {
-        case TOMATO_WARMUP:
-            // Step 1 -> Step 2: Warm-up ends, first Focus session begins
-            state->kind = TOMATO_FOCUS;
-            state->remaining_seconds = FOCUS_SECONDS;
+        case TOMATO_MORNING:
+            state->done_count++;
+            if (state->done_count >= MORNING_SESSIONS) {
+                // Morning Timer complete (4 x 15m): mark completed today, stop statically on Pomodoro
+                state->morning_done_date = tomato_get_local_date_key();
+                movement_play_alarm();
+                tomato_full_reset(state);
+                return;
+            }
+            state->remaining_seconds = MORNING_SECONDS;
             break;
 
         case TOMATO_FOCUS:
             state->done_count++;
             if (state->done_count >= TOTAL_SESSIONS) {
-                // Target met: Exactly 6 focus sessions (2.5 hours) complete!
+                // Target met: 5 focus sessions (2 hours 5 minutes) complete!
                 movement_play_alarm();
                 tomato_full_reset(state);
                 return;
             }
-            // Step 3: Transition into interspersed 7m rest block
+            // Transition into interspersed 7m rest block
             state->kind = TOMATO_REST;
             state->remaining_seconds = REST_SECONDS;
             break;
@@ -94,46 +125,12 @@ static void tomato_advance_interval(tomato_state_t *state) {
     }
 }
 
-static void tomato_skip(tomato_state_t *state) {
-    if (state->mode == TOMATO_RUN) {
-        movement_cancel_background_task_for_face(state->watch_face_index);
-        tomato_advance_interval(state);
-    } else {
-        // Skip while Paused or Ready advances interval without starting countdown
-        switch (state->kind) {
-            case TOMATO_WARMUP:
-                state->kind = TOMATO_FOCUS;
-                state->remaining_seconds = FOCUS_SECONDS;
-                break;
-            case TOMATO_FOCUS:
-                state->done_count++;
-                if (state->done_count >= TOTAL_SESSIONS) {
-                    state->kind = TOMATO_WARMUP;
-                    state->done_count = 0;
-                    state->remaining_seconds = WARMUP_SECONDS;
-                } else {
-                    state->kind = TOMATO_REST;
-                    state->remaining_seconds = REST_SECONDS;
-                }
-                break;
-            case TOMATO_REST:
-                state->kind = TOMATO_FOCUS;
-                state->remaining_seconds = FOCUS_SECONDS;
-                break;
-        }
-        state->mode = TOMATO_READY;
-        movement_cancel_background_task_for_face(state->watch_face_index);
-        if (state->is_active) {
-            watch_clear_indicator(WATCH_INDICATOR_BELL);
-        }
-    }
-}
-
 static void tomato_draw(tomato_state_t *state) {
     if (!state->is_active) return;
 
     char buf[16];
     uint32_t remaining;
+    uint8_t display_count;
 
     if (state->mode == TOMATO_RUN) {
         uint32_t now = movement_get_utc_timestamp();
@@ -146,21 +143,23 @@ static void tomato_draw(tomato_state_t *state) {
     uint8_t min = (uint8_t)result.quot;
     uint8_t sec = (uint8_t)result.rem;
 
-    // Use full 14-segment top display so 'R' displays with a true diagonal uppercase leg!
     switch (state->kind) {
-        case TOMATO_WARMUP:
-            watch_display_text_with_fallback(WATCH_POSITION_TOP, "TOM WU", "WU");
+        case TOMATO_MORNING:
+            watch_display_text_with_fallback(WATCH_POSITION_TOP, "MRN   ", "MN");
+            display_count = state->done_count + 1;
             break;
         case TOMATO_FOCUS:
             watch_display_text_with_fallback(WATCH_POSITION_TOP, "TOM FC", "FC");
+            display_count = state->done_count;
             break;
         case TOMATO_REST:
             watch_display_text_with_fallback(WATCH_POSITION_TOP, "TOM RS", "RS");
+            display_count = state->done_count;
             break;
     }
 
-    // Format: MM:SS and Completed Count (e.g., "2500 0")
-    sprintf(buf, "%2d%02d%2d", min, sec, state->done_count);
+    // Format: MM:SS CC (e.g., "1500 1" for MRN interval 1, "2500 0" for TOM)
+    sprintf(buf, "%2d%02d%2d", min, sec, display_count);
     watch_display_text(WATCH_POSITION_BOTTOM, buf);
 }
 
@@ -170,10 +169,11 @@ void tomato_face_setup(uint8_t watch_face_index, void ** context_ptr) {
         memset(*context_ptr, 0, sizeof(tomato_state_t));
         tomato_state_t *state = (tomato_state_t *)*context_ptr;
         state->mode = TOMATO_READY;
-        state->kind = TOMATO_WARMUP;
-        state->remaining_seconds = WARMUP_SECONDS;
+        state->kind = TOMATO_MORNING;
+        state->remaining_seconds = MORNING_SECONDS;
+        state->morning_done_date = 0;
         state->done_count = 0;
-        state->skip_arm_ticks = 0;
+        state->light_press_ticks = 0;
         state->watch_face_index = watch_face_index;
         state->is_active = false;
     }
@@ -182,7 +182,14 @@ void tomato_face_setup(uint8_t watch_face_index, void ** context_ptr) {
 void tomato_face_activate(void *context) {
     tomato_state_t *state = (tomato_state_t *)context;
     state->is_active = true;
-    state->skip_arm_ticks = 0;
+    state->light_press_ticks = 0;
+
+    // If a new calendar day has begun while idle, bring back Morning Timer
+    if (state->mode == TOMATO_READY &&
+        state->kind != TOMATO_MORNING &&
+        tomato_morning_pending_today(state)) {
+        tomato_full_reset(state);
+    }
 
     if (state->mode == TOMATO_RUN) {
         watch_set_indicator(WATCH_INDICATOR_BELL);
@@ -202,64 +209,72 @@ bool tomato_face_loop(movement_event_t event, void *context) {
             break;
 
         case EVENT_TICK:
-            if (state->skip_arm_ticks > 0) {
-                state->skip_arm_ticks--;
+            if (state->light_press_ticks > 0) {
+                state->light_press_ticks--;
+                if (state->light_press_ticks == 0) {
+                    movement_request_tick_frequency(1);
+                }
             }
             if (state->mode == TOMATO_RUN) {
                 uint32_t now = movement_get_utc_timestamp();
                 if (now >= state->target_ts) {
                     tomato_advance_interval(state);
                 }
+            } else if (state->mode == TOMATO_READY &&
+                       state->kind != TOMATO_MORNING &&
+                       tomato_morning_pending_today(state)) {
+                tomato_full_reset(state);
             }
-            tomato_draw(state);
-            break;
-
-        case EVENT_ALARM_BUTTON_UP:
-            state->skip_arm_ticks = 0;
-            // Short Press: Toggle Start -> Pause -> Resume
-            switch (state->mode) {
-                case TOMATO_READY:
-                    state->mode = TOMATO_RUN;
-                    tomato_schedule_target(state, state->remaining_seconds);
-                    break;
-                case TOMATO_RUN:
-                    state->mode = TOMATO_PAUSE;
-                    {
-                        uint32_t now = movement_get_utc_timestamp();
-                        state->remaining_seconds = (state->target_ts > now) ? (state->target_ts - now) : 0;
-                    }
-                    movement_cancel_background_task_for_face(state->watch_face_index);
-                    watch_clear_indicator(WATCH_INDICATOR_BELL);
-                    break;
-                case TOMATO_PAUSE:
-                    state->mode = TOMATO_RUN;
-                    tomato_schedule_target(state, state->remaining_seconds);
-                    break;
-            }
-            tomato_draw(state);
-            break;
-
-        case EVENT_ALARM_LONG_PRESS:
-            // Long Press: Full session reset back to Warm-up 05:00
-            tomato_full_reset(state);
             tomato_draw(state);
             break;
 
         case EVENT_LIGHT_BUTTON_UP:
-            // Require 2 consecutive short presses to skip to next interval
-            if (state->skip_arm_ticks > 0) {
-                state->skip_arm_ticks = 0;
-                tomato_skip(state);
-                tomato_draw(state);
+            if (state->light_press_ticks == 0) {
+                // First short press LIGHT: open ~500-750ms window for 2nd press.
+                // (Single press still illuminates LED via movement_default_loop_handler on BUTTON_DOWN)
+                state->light_press_ticks = 3;
+                movement_request_tick_frequency(4);
             } else {
-                state->skip_arm_ticks = SKIP_CONFIRM_TICKS;
+                // Second short press LIGHT within window: Start / Pause / Resume
+                tomato_clear_light_double_press(state);
+                switch (state->mode) {
+                    case TOMATO_READY:
+                        state->mode = TOMATO_RUN;
+                        tomato_schedule_target(state, state->remaining_seconds);
+                        break;
+                    case TOMATO_RUN:
+                        state->mode = TOMATO_PAUSE;
+                        {
+                            uint32_t now = movement_get_utc_timestamp();
+                            state->remaining_seconds = (state->target_ts > now) ? (state->target_ts - now) : 0;
+                        }
+                        movement_cancel_background_task_for_face(state->watch_face_index);
+                        watch_clear_indicator(WATCH_INDICATOR_BELL);
+                        break;
+                    case TOMATO_PAUSE:
+                        state->mode = TOMATO_RUN;
+                        tomato_schedule_target(state, state->remaining_seconds);
+                        break;
+                }
             }
+            tomato_draw(state);
             break;
 
         case EVENT_LIGHT_LONG_PRESS:
-            state->skip_arm_ticks = 0;
-            // Long Press: Illuminate backlight
+            // Long Press LIGHT: Illuminate backlight
+            tomato_clear_light_double_press(state);
             movement_illuminate_led();
+            break;
+
+        case EVENT_ALARM_BUTTON_UP:
+            // Short Press ALARM: No action (skip disabled; start/pause is double-click LIGHT)
+            tomato_clear_light_double_press(state);
+            break;
+
+        case EVENT_ALARM_LONG_PRESS:
+            // Long Press ALARM: Restart tomato face as new
+            tomato_full_reset(state);
+            tomato_draw(state);
             break;
 
         case EVENT_BACKGROUND_TASK:
@@ -292,6 +307,6 @@ bool tomato_face_loop(movement_event_t event, void *context) {
 
 void tomato_face_resign(void *context) {
     tomato_state_t *state = (tomato_state_t *)context;
+    tomato_clear_light_double_press(state);
     state->is_active = false;
-    state->skip_arm_ticks = 0;
 }
