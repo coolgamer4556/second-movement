@@ -42,15 +42,17 @@ typedef enum {
 } tomato_kind_t;
 
 typedef struct {
-    uint32_t target_ts;          // Unix timestamp for scheduled completion
-    uint32_t remaining_seconds;  // Preserved remaining seconds while paused/ready
-    uint32_t morning_done_date;  // Packed local date (YYYY-MM-DD) when MRN last completed
-    tomato_mode_t mode;          // READY, RUN, or PAUSE
-    tomato_kind_t kind;          // MORNING, FOCUS, or REST
-    uint8_t done_count;          // MRN: completed intervals (0..3 -> displays 1..4); TOM: completed focus (0..4)
-    uint8_t light_press_ticks;   // Remaining 4 Hz ticks for LIGHT double-press detection
-    uint8_t watch_face_index;    // Assigned index in watch_faces[]
-    bool is_active;              // True only when currently visible in foreground
+    uint32_t target_ts;             // Unix timestamp for scheduled completion
+    uint32_t remaining_seconds;     // Preserved remaining seconds while paused/ready
+    uint32_t morning_completed_day; // Packed local YYYY-MM-DD key when MRN last ended
+    tomato_mode_t mode;             // READY, RUN, or PAUSE
+    tomato_kind_t kind;             // MORNING, FOCUS, or REST
+    uint8_t morning_interval;       // Current Morning Timer interval (1 to 4)
+    uint8_t done_count;             // Completed Pomodoro focus sessions (0 to 5)
+    uint8_t light_press_ticks;      // 4 Hz ticks window for LIGHT double-press
+    uint8_t alarm_press_ticks;      // 4 Hz ticks window for ALARM double-press
+    uint8_t watch_face_index;       // Assigned index in watch_faces[]
+    bool is_active;                 // True only when currently visible in foreground
 } tomato_state_t;
 
 void tomato_face_setup(uint8_t watch_face_index, void ** context_ptr);
